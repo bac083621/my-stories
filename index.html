@@ -34,7 +34,7 @@ button{font:inherit;color:inherit;background:none;border:0;cursor:pointer}
 .x{color:var(--mut);font-size:13px;padding:6px}
 .hide{display:none}
 </style></head><body>
-<header><button id="back" class="hide" style="font-size:17px;color:var(--acc)">‹ Library</button><h1 id="title">My Stories</h1>
+<header><button id="back" class="hide" style="font-size:17px;color:var(--acc)">‹ Library</button><h1 id="title">My Stories</h1><span style="position:fixed;right:8px;bottom:2px;font-size:10px;color:#5a4e44;z-index:9">v2</span>
 <label class="pill">Import<input id="file" type="file" accept="audio/*,.mp3" multiple hidden></label></header>
 <div id="list" class="list"></div>
 <div id="player" class="hide">
@@ -86,7 +86,9 @@ function render(){
 }
 async function play(book,idx,t=0,auto=true){
   const c=books[book][idx];if(!c)return;
-  const blob=await tx('readonly',s=>s.get(c.key));
+  let blob=await tx('readonly',s=>s.get(c.key));
+  if(!blob){alert('This chapter is missing. Import it again.');return}
+  if(blob.type!=='audio/mpeg'||blob instanceof File){try{blob=new Blob([await blob.arrayBuffer()],{type:'audio/mpeg'});await tx('readwrite',s=>s.put(blob,c.key))}catch(e){alert('Could not read this chapter. Remove the book and import it again.');return}}
   if(A.src)URL.revokeObjectURL(A.src);
   A.src=URL.createObjectURL(blob);cur={book,idx};
   st[book]={...(st[book]||{}),idx,t};st.last=book;save();
@@ -98,31 +100,37 @@ async function play(book,idx,t=0,auto=true){
 }
 const step=d=>{if(!cur)return;const n=cur.idx+d;if(books[cur.book][n])play(cur.book,n,0)};
 const skip=s=>{A.currentTime=Math.max(0,Math.min(A.duration||0,A.currentTime+s))};
-$('pp').onclick=()=>A.paused?A.play():A.pause();
+$('pp').onclick=()=>{if(A.paused){wantPlay=true;A.play().catch(()=>recover())}else{wantPlay=false;A.pause()}};
 $('b15').onclick=()=>skip(-15);$('f30').onclick=()=>skip(30);
 $('prev').onclick=()=>A.currentTime>5?A.currentTime=0:step(-1);$('next').onclick=()=>step(1);
 const speeds=[1,1.1,1.25,1.5,0.9];$('spd').onclick=()=>{const i=(speeds.indexOf(A.playbackRate)+1)%speeds.length;A.playbackRate=speeds[i];$('spd').textContent=speeds[i].toFixed(speeds[i]%1?2:1).replace(/0$/,'')+'×';localStorage.setItem('spd',speeds[i])};
-A.onplay=()=>{$('pp').textContent='❚❚'};A.onpause=()=>{$('pp').textContent='▶';keep()};
+A.onplay=()=>{wantPlay=true;$('pp').textContent='❚❚'};A.onpause=()=>{$('pp').textContent='▶';keep()};
+async function recover(){if(!cur||recovering)return;recovering=true;const t=A.currentTime||(st[cur.book]||{}).t||0;
+  try{await play(cur.book,cur.idx,Math.max(0,t-2),true)}finally{setTimeout(()=>recovering=false,3000)}}
+A.onerror=()=>{if(wantPlay)recover()};
+A.onstalled=()=>{if(wantPlay)setTimeout(()=>{if(wantPlay&&!A.paused&&A.readyState<3)recover()},2500)};
+setInterval(()=>{if(!wantPlay||A.paused||!cur||A.ended){stuck=0;lastT=A.currentTime;return}
+  if(Math.abs(A.currentTime-lastT)<0.1){if(++stuck>=4){stuck=0;recover()}}else stuck=0;lastT=A.currentTime},1000);
 A.onratechange=()=>{};
-let lastSave=0;
+let lastSave=0,lastPos=0,lastT=0,stuck=0,wantPlay=false,recovering=false;
 function keep(){if(!cur)return;st[cur.book]={...(st[cur.book]||{}),idx:cur.idx,t:A.currentTime};save()}
 A.ontimeupdate=()=>{$('cur').textContent=fmt(A.currentTime);$('dur').textContent=fmt(A.duration||0);
   if(!seeking)$('seek').value=A.duration?1000*A.currentTime/A.duration:0;
   if(Date.now()-lastSave>5000){lastSave=Date.now();keep()}
-  if('mediaSession'in navigator&&A.duration&&navigator.mediaSession.setPositionState)try{navigator.mediaSession.setPositionState({duration:A.duration,playbackRate:A.playbackRate,position:A.currentTime})}catch(e){}};
+  if('mediaSession'in navigator&&A.duration&&navigator.mediaSession.setPositionState&&Date.now()-lastPos>3000)try{lastPos=Date.now();navigator.mediaSession.setPositionState({duration:A.duration,playbackRate:A.playbackRate,position:A.currentTime})}catch(e){}};
 A.onended=()=>{const b=cur.book,c=books[b][cur.idx];st[b].done={...(st[b].done||{}),[c.key]:1};
   if(books[b][cur.idx+1])play(b,cur.idx+1,0);else{st[b].t=0;save();render()}};
 let seeking=false;$('seek').max=1000;
 $('seek').oninput=()=>{seeking=true;$('cur').textContent=fmt($('seek').value/1000*(A.duration||0))};
 $('seek').onchange=()=>{A.currentTime=$('seek').value/1000*(A.duration||0);seeking=false};
 if('mediaSession'in navigator){const ms=navigator.mediaSession,h=(a,f)=>{try{ms.setActionHandler(a,f)}catch(e){}};
-  h('play',()=>A.play());h('pause',()=>A.pause());h('seekbackward',()=>skip(-15));h('seekforward',()=>skip(30));
+  h('play',()=>{wantPlay=true;A.play().catch(()=>recover())});h('pause',()=>{wantPlay=false;A.pause()});h('seekbackward',()=>skip(-15));h('seekforward',()=>skip(30));
   h('previoustrack',()=>step(-1));h('nexttrack',()=>step(1));h('seekto',d=>{A.currentTime=d.seekTime})}
 document.addEventListener('visibilitychange',keep);window.addEventListener('pagehide',keep);
 $('back').onclick=()=>{view=null;render()};
 $('file').onchange=async e=>{const fs=[...e.target.files];if(!fs.length)return;
   $('title').textContent=`Importing ${fs.length}…`;
-  for(const f of fs)await tx('readwrite',s=>s.put(f,f.name));
+  for(const f of fs){const buf=await f.arrayBuffer();const b=new Blob([buf],{type:'audio/mpeg'});await tx('readwrite',s=>s.put(b,f.name))}
   e.target.value='';await load();view=parseName(fs[0].name).book;render()};
 (async()=>{db=await openDB();if(navigator.storage&&navigator.storage.persist)navigator.storage.persist();
   await load();const sp=+localStorage.getItem('spd');if(sp){A.playbackRate=sp;A.defaultPlaybackRate=sp;$('spd').textContent=sp+'×'}
