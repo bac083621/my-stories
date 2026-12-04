@@ -1,0 +1,130 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="My Stories">
+<meta name="theme-color" content="#1b1714">
+<link rel="manifest" href="manifest.json">
+<link rel="apple-touch-icon" href="icon.png">
+<title>My Stories</title>
+<style>
+:root{--bg:#1b1714;--card:#27211c;--line:#3a312a;--tx:#f3ece4;--mut:#a89a8c;--acc:#e08a3c}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+body{margin:0;background:var(--bg);color:var(--tx);font:16px -apple-system,system-ui,sans-serif;padding:env(safe-area-inset-top) 0 env(safe-area-inset-bottom)}
+header{display:flex;align-items:center;justify-content:space-between;padding:14px 18px}
+h1{font-size:24px;margin:0}
+button{font:inherit;color:inherit;background:none;border:0;cursor:pointer}
+.pill{background:var(--acc);color:#1b1714;font-weight:600;padding:9px 16px;border-radius:20px}
+.list{padding:0 12px 220px}
+.book,.ch{background:var(--card);border-radius:12px;padding:14px 16px;margin:8px 0;display:flex;justify-content:space-between;align-items:center;gap:10px}
+.ch.on{outline:2px solid var(--acc)}
+.sub{color:var(--mut);font-size:13px;margin-top:3px}
+.empty{color:var(--mut);text-align:center;padding:60px 24px;line-height:1.5}
+.bar{height:3px;background:var(--line);border-radius:2px;margin-top:8px;overflow:hidden}.bar i{display:block;height:100%;background:var(--acc)}
+#player{position:fixed;left:0;right:0;bottom:0;background:#120f0d;border-top:1px solid var(--line);padding:12px 18px calc(14px + env(safe-area-inset-bottom))}
+#now{font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#seek{width:100%;accent-color:var(--acc);margin:10px 0 2px}
+.times{display:flex;justify-content:space-between;color:var(--mut);font-size:12px}
+.ctrls{display:flex;justify-content:space-around;align-items:center;margin-top:6px}
+.ctrls button{font-size:15px;color:var(--mut);padding:8px}
+#pp{width:68px;height:68px;border-radius:50%;background:var(--acc);color:#1b1714;font-size:28px}
+.x{color:var(--mut);font-size:13px;padding:6px}
+.hide{display:none}
+</style></head><body>
+<header><button id="back" class="hide" style="font-size:17px;color:var(--acc)">‹ Library</button><h1 id="title">My Stories</h1>
+<label class="pill">Import<input id="file" type="file" accept="audio/*,.mp3" multiple hidden></label></header>
+<div id="list" class="list"></div>
+<div id="player" class="hide">
+  <div id="now">—</div><div class="sub" id="nowbook"></div>
+  <input id="seek" type="range" min="0" max="100" step="1" value="0">
+  <div class="times"><span id="cur">0:00</span><span id="dur">0:00</span></div>
+  <div class="ctrls">
+    <button id="prev">⏮</button><button id="b15">↺15</button>
+    <button id="pp">▶</button>
+    <button id="f30">30↻</button><button id="next">⏭</button>
+  </div>
+  <div class="ctrls"><button id="spd">1.0×</button></div>
+</div>
+<audio id="a" preload="auto"></audio>
+<script>
+const $=id=>document.getElementById(id), A=$('a');
+let db, books={}, view=null, cur=null; // cur={book,idx}
+const st=JSON.parse(localStorage.getItem('pos')||'{}');   // {book:{idx,t,done:{}}}
+const save=()=>{try{localStorage.setItem('pos',JSON.stringify(st))}catch(e){}};
+function openDB(){return new Promise((ok,no)=>{const r=indexedDB.open('stories',1);r.onupgradeneeded=()=>r.result.createObjectStore('files');r.onsuccess=()=>ok(r.result);r.onerror=()=>no(r.error)})}
+const tx=(m,f)=>new Promise((ok,no)=>{const t=db.transaction('files',m),s=t.objectStore('files'),r=f(s);t.oncomplete=()=>ok(r&&r.result);t.onerror=()=>no(t.error)});
+// "Story Name - 01 - Chapter 1.mp3"  -> book "Story Name", order 1, title "Chapter 1"
+function parseName(n){n=n.replace(/\.[^.]+$/,'');const m=n.match(/^(.*?) - (\d+) - (.*)$/);return m?{book:m[1],n:+m[2],title:m[3]}:{book:'Imported',n:0,title:n}}
+async function load(){
+  books={};const keys=await tx('readonly',s=>s.getAllKeys());
+  for(const k of keys){const p=parseName(k);(books[p.book]=books[p.book]||[]).push({key:k,...p})}
+  for(const b in books)books[b].sort((x,y)=>x.n-y.n||x.title.localeCompare(y.title));
+}
+const fmt=s=>{s=Math.max(0,s|0);const h=s/3600|0,m=(s%3600)/60|0,x=String(s%60).padStart(2,'0');return h?`${h}:${String(m).padStart(2,'0')}:${x}`:`${m}:${x}`};
+function render(){
+  const L=$('list');L.innerHTML='';
+  $('back').classList.toggle('hide',!view);$('title').textContent=view||'My Stories';
+  if(!view){
+    const names=Object.keys(books).sort();
+    if(!names.length){L.innerHTML='<div class="empty">No stories yet.<br>Tap <b>Import</b> and pick the chapter MP3s from your Audio Books folder.</div>';return}
+    for(const b of names){const s=st[b]||{},ch=books[b],done=Object.keys(s.done||{}).length;
+      const el=document.createElement('div');el.className='book';
+      el.innerHTML=`<div><div><b>${b}</b></div><div class="sub">${ch.length} chapters · ${done?`${done} finished`:'not started'}${s.idx!=null?` · on ch. ${s.idx+1}`:''}</div><div class="bar"><i style="width:${100*done/ch.length}%"></i></div></div><button class="x">✕</button>`;
+      el.onclick=()=>{view=b;render()};
+      el.querySelector('.x').onclick=async e=>{e.stopPropagation();if(!confirm(`Remove "${b}" from this phone?`))return;
+        await tx('readwrite',s=>{ch.forEach(c=>s.delete(c.key))});delete st[b];save();if(cur&&cur.book===b){A.pause();cur=null;$('player').classList.add('hide')}await load();render()};
+      L.appendChild(el)}
+  }else{
+    const s=st[view]||{};
+    books[view].forEach((c,i)=>{const el=document.createElement('div');el.className='ch'+(cur&&cur.book===view&&cur.idx===i?' on':'');
+      el.innerHTML=`<div><b>${c.title}</b><div class="sub">${(s.done||{})[c.key]?'✓ finished':s.idx===i?'resume at '+fmt(s.t||0):''}</div></div><span style="color:var(--acc)">▶</span>`;
+      el.onclick=()=>play(view,i,s.idx===i?s.t||0:0);$('list').appendChild(el)});
+  }
+}
+async function play(book,idx,t=0,auto=true){
+  const c=books[book][idx];if(!c)return;
+  const blob=await tx('readonly',s=>s.get(c.key));
+  if(A.src)URL.revokeObjectURL(A.src);
+  A.src=URL.createObjectURL(blob);cur={book,idx};
+  st[book]={...(st[book]||{}),idx,t};st.last=book;save();
+  $('player').classList.remove('hide');$('now').textContent=c.title;$('nowbook').textContent=book;
+  A.addEventListener('loadedmetadata',()=>{A.currentTime=Math.min(t,Math.max(0,A.duration-1))},{once:true});
+  if(auto)A.play().catch(()=>{});
+  if('mediaSession'in navigator)navigator.mediaSession.metadata=new MediaMetadata({title:c.title,artist:book,album:book,artwork:[{src:'icon.png',sizes:'512x512',type:'image/png'}]});
+  render();
+}
+const step=d=>{if(!cur)return;const n=cur.idx+d;if(books[cur.book][n])play(cur.book,n,0)};
+const skip=s=>{A.currentTime=Math.max(0,Math.min(A.duration||0,A.currentTime+s))};
+$('pp').onclick=()=>A.paused?A.play():A.pause();
+$('b15').onclick=()=>skip(-15);$('f30').onclick=()=>skip(30);
+$('prev').onclick=()=>A.currentTime>5?A.currentTime=0:step(-1);$('next').onclick=()=>step(1);
+const speeds=[1,1.1,1.25,1.5,0.9];$('spd').onclick=()=>{const i=(speeds.indexOf(A.playbackRate)+1)%speeds.length;A.playbackRate=speeds[i];$('spd').textContent=speeds[i].toFixed(speeds[i]%1?2:1).replace(/0$/,'')+'×';localStorage.setItem('spd',speeds[i])};
+A.onplay=()=>{$('pp').textContent='❚❚'};A.onpause=()=>{$('pp').textContent='▶';keep()};
+A.onratechange=()=>{};
+let lastSave=0;
+function keep(){if(!cur)return;st[cur.book]={...(st[cur.book]||{}),idx:cur.idx,t:A.currentTime};save()}
+A.ontimeupdate=()=>{$('cur').textContent=fmt(A.currentTime);$('dur').textContent=fmt(A.duration||0);
+  if(!seeking)$('seek').value=A.duration?1000*A.currentTime/A.duration:0;
+  if(Date.now()-lastSave>5000){lastSave=Date.now();keep()}
+  if('mediaSession'in navigator&&A.duration&&navigator.mediaSession.setPositionState)try{navigator.mediaSession.setPositionState({duration:A.duration,playbackRate:A.playbackRate,position:A.currentTime})}catch(e){}};
+A.onended=()=>{const b=cur.book,c=books[b][cur.idx];st[b].done={...(st[b].done||{}),[c.key]:1};
+  if(books[b][cur.idx+1])play(b,cur.idx+1,0);else{st[b].t=0;save();render()}};
+let seeking=false;$('seek').max=1000;
+$('seek').oninput=()=>{seeking=true;$('cur').textContent=fmt($('seek').value/1000*(A.duration||0))};
+$('seek').onchange=()=>{A.currentTime=$('seek').value/1000*(A.duration||0);seeking=false};
+if('mediaSession'in navigator){const ms=navigator.mediaSession,h=(a,f)=>{try{ms.setActionHandler(a,f)}catch(e){}};
+  h('play',()=>A.play());h('pause',()=>A.pause());h('seekbackward',()=>skip(-15));h('seekforward',()=>skip(30));
+  h('previoustrack',()=>step(-1));h('nexttrack',()=>step(1));h('seekto',d=>{A.currentTime=d.seekTime})}
+document.addEventListener('visibilitychange',keep);window.addEventListener('pagehide',keep);
+$('back').onclick=()=>{view=null;render()};
+$('file').onchange=async e=>{const fs=[...e.target.files];if(!fs.length)return;
+  $('title').textContent=`Importing ${fs.length}…`;
+  for(const f of fs)await tx('readwrite',s=>s.put(f,f.name));
+  e.target.value='';await load();view=parseName(fs[0].name).book;render()};
+(async()=>{db=await openDB();if(navigator.storage&&navigator.storage.persist)navigator.storage.persist();
+  await load();const sp=+localStorage.getItem('spd');if(sp){A.playbackRate=sp;A.defaultPlaybackRate=sp;$('spd').textContent=sp+'×'}
+  const b=st.last;if(b&&books[b]&&st[b]){view=b;await play(b,st[b].idx||0,st[b].t||0,false)}else render()})();
+</script></body></html>
